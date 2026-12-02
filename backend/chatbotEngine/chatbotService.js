@@ -527,9 +527,34 @@ async function requestPlannedAnswer(messages, apiKey) {
       ? 'Ollama took too long to interpret the question.' : 'Could not connect to Ollama Cloud.'),
     { statusCode: error?.name === 'AbortError' ? 504 : 502 });
   } finally { clearTimeout(timer); }
-  if (!response.ok) throw Object.assign(new Error(response.status === 429
-    ? 'Ollama rate limit reached. Try again later.' : `Ollama Cloud returned HTTP ${response.status}.`),
-  { statusCode: response.status === 429 ? 429 : 502 });
+  if (!response.ok) {
+    let errorBody = '';
+    try {
+      errorBody = await response.text();
+    } catch (error) {
+      errorBody = 'Unable to read the upstream error response.';
+    }
+
+    console.error("========== OLLAMA CLOUD ERROR ==========");
+    console.error("HTTP Status:", response.status);
+    console.error("Status Text:", response.statusText);
+    console.error("Model:", process.env.OLLAMA_MODEL || DEFAULT_MODEL);
+    console.error("Error Response:", errorBody.split(apiKey).join('[REDACTED]').slice(0, 2000));
+    console.error("========================================");
+
+    let errorMessage = `Ollama Cloud returned HTTP ${response.status}.`;
+    if (response.status === 402) {
+      errorMessage = 'The AI service is temporarily unavailable due to an account or usage restriction.';
+    } else if (response.status === 429) {
+      errorMessage = 'Ollama rate limit reached. Try again later.';
+    } else if (response.status === 401) {
+      errorMessage = 'Ollama API authentication failed.';
+    }
+
+    throw Object.assign(new Error(errorMessage), {
+      statusCode: response.status === 429 ? 429 : 502
+    });
+  }
   const result = await response.json();
   return JSON.parse(String(result?.message?.content || '').trim().replace(/^```(?:json)?\s*|\s*```$/g, ''));
 }
