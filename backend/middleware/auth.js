@@ -1,8 +1,5 @@
-
 const jwt = require("jsonwebtoken");
-const UserModule = require("../models/User");
-
-const User = UserModule.default || UserModule;
+const { User } = require("../models/index");
 
 const VALID_ROLES = ["Admin", "Staff", "RAED"];
 

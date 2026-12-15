@@ -1663,6 +1663,8 @@ async function createAccount(req, res, isAdminCreated) {
           req.body
         );
 
+      let emailStatus = "not_provided";
+
       if (isAdminCreated) {
         await logActivity(
           null,
@@ -1675,11 +1677,13 @@ async function createAccount(req, res, isAdminCreated) {
         );
 
         if (user.email) {
-          await sendWelcomeEmail(
-            user.email,
-            plainPassword,
-            user.username
-          );
+          try {
+            await sendWelcomeEmail(user.email, plainPassword, user.username);
+            emailStatus = "sent";
+          } catch (error) {
+            emailStatus = "failed";
+            console.error("Account created, but welcome email failed.");
+          }
         }
       } else {
         await logActivity(
@@ -1696,8 +1700,17 @@ async function createAccount(req, res, isAdminCreated) {
 
       delete userResponse.password;
       if (isAdminCreated) {
-        userResponse.temporaryPassword = plainPassword;
+        userResponse.emailStatus = emailStatus;
+        if (emailStatus === "sent") {
+          userResponse.message = "Account created. Welcome email accepted by the mail server.";
+        } else {
+          userResponse.temporaryPassword = plainPassword;
+          userResponse.message = emailStatus === "failed"
+            ? "Account created, but email delivery failed. Provide the temporary credentials securely."
+            : "Account created. Provide the temporary credentials securely.";
+        }
       }
+      res.set("Cache-Control", "no-store");
 
       res
         .status(201)
