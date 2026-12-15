@@ -5,10 +5,19 @@ const cors = corsModule.default || corsModule;
 
 const dotenv = require("dotenv");
 const bcrypt = require("bcryptjs");
-const { google } = require("googleapis");
 
 // Load environment variables before database/model modules.
 dotenv.config();
+const { generateToken, requireAuth, requireAdmin, requirePasswordChanged } = require("./middleware/auth");
+const adminOnly = [requireAuth, requirePasswordChanged, requireAdmin];
+const { rateLimit } = require("express-rate-limit");
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false });
+function validPassword(value) {
+  return typeof value === "string" && value.length >= 8 && Buffer.byteLength(value, "utf8") <= 72 && /[A-Z]/.test(value) && /[a-z]/.test(value) && /[0-9]/.test(value) && /[^a-zA-Z0-9]/.test(value);
+}
+function pick(body, keys) {
+  return Object.fromEntries(keys.filter(k => Object.hasOwn(body || {}, k)).map(k => [k, body[k]]));
+}
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -217,7 +226,7 @@ app.use((req, res, next) =>
     allowedHeaders: [
       "Content-Type",
       "Authorization",
-      "x-user-id",
+
     ],
   })(req, res, next)
 );
@@ -251,28 +260,8 @@ const logActivity = async (
   req = null
 ) => {
   try {
-    let effectiveUserId = userId;
-    let ipAddress = null;
-
-    if (req) {
-      ipAddress =
-        req.headers["x-forwarded-for"] ||
-        req.socket.remoteAddress ||
-        req.ip;
-
-      if (
-        !effectiveUserId &&
-        req.headers["x-user-id"]
-      ) {
-        const headerId = parseInt(
-          req.headers["x-user-id"]
-        );
-
-        if (!isNaN(headerId)) {
-          effectiveUserId = headerId;
-        }
-      }
-    }
+    const effectiveUserId = req?.user?.id ?? userId;
+    const ipAddress = req?.socket?.remoteAddress || null;
 
     await ActivityLog.create({
       userId: effectiveUserId,
@@ -290,14 +279,14 @@ const logActivity = async (
 // AUTH
 // ============================================================
 
-app.post("/api/login", async (req, res) => {
+app.post("/api/login", loginLimiter, async (req, res) => {
   try {
     const username = String(req.body.username || "")
       .trim()
       .toLowerCase();
     const { password } = req.body;
 
-    if (!username || !password) {
+    if (!username || typeof password !== "string" || !password || Buffer.byteLength(password, "utf8") > 72) {
       return res.status(400).json({
         message: "Username and password are required",
       });
@@ -351,32 +340,13 @@ app.post("/api/login", async (req, res) => {
     }
 
     if (!user.isActive) {
-      if (user.requiresPasswordChange) {
-        await user.update({
-          isActive: true,
-        });
-
-        await logActivity(
-          user.id,
-          "ACTIVATE_USER",
-          `Account activated on first login: ${user.username}`,
-          null,
-          req
-        );
-      } else {
-        await logActivity(
-          user.id,
-          "LOGIN_BLOCKED",
-          `Login blocked for inactive account: ${user.username}`,
-          null,
-          req
-        );
-
-        return res.status(403).json({
-          message:
-            "Account Pending Activation. Your registration is still awaiting approval from an administrator.",
-        });
-      }
+      return res.status(403).json({ message: "Account pending activation or inactive." });
+    }
+    if (!["Admin", "Staff", "RAED"].includes(user.role)) {
+      return res.status(403).json({ message: "Invalid account role." });
+    }
+    if (!/^\$2[ab]\$/.test(user.password)) {
+      await user.update({ password: await bcrypt.hash(password, 12), requiresPasswordChange: true });
     }
 
     await logActivity(
@@ -391,7 +361,8 @@ app.post("/api/login", async (req, res) => {
 
     delete userResponse.password;
 
-    res.json(userResponse);
+    res.set("Cache-Control", "no-store");
+    res.json({ ...userResponse, token: generateToken(user) });
   } catch (error) {
     res.status(500).json({
       error: error.message,
@@ -400,187 +371,10 @@ app.post("/api/login", async (req, res) => {
 });
 
 
-// ============================================================
-// GOOGLE OAUTH TOKEN HELPER
-// Temporary setup helper for obtaining a Google refresh token.
-// Remove these routes after GOOGLE_REFRESH_TOKEN is saved in Vercel.
-// ============================================================
-
-function getGoogleOAuthClient() {
-  const clientId = process.env.GOOGLE_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-  const redirectUri =
-    process.env.GOOGLE_REDIRECT_URI ||
-    "https://i-damag-portal.vercel.app/api/google/callback";
-
-  if (!clientId || !clientSecret) {
-    throw new Error(
-      "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be configured in the server environment."
-    );
-  }
-
-  return new google.auth.OAuth2(
-    clientId,
-    clientSecret,
-    redirectUri
-  );
-}
-
-app.get("/api/google/connect", (req, res) => {
-  try {
-    const oauth2Client = getGoogleOAuthClient();
-
-    const authUrl = oauth2Client.generateAuthUrl({
-      access_type: "offline",
-      prompt: "consent",
-      scope: [
-        "https://www.googleapis.com/auth/spreadsheets.readonly",
-      ],
-    });
-
-    return res.redirect(authUrl);
-  } catch (error) {
-    console.error("GOOGLE OAUTH CONNECT ERROR:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: error.message,
-    });
-  }
+app.get("/api/me", requireAuth, (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json(req.user);
 });
-
-app.get("/api/google/callback", async (req, res) => {
-  try {
-    const code = String(req.query.code || "").trim();
-
-    if (!code) {
-      return res.status(400).send(
-        "Google did not return an authorization code."
-      );
-    }
-
-    const oauth2Client = getGoogleOAuthClient();
-    const { tokens } = await oauth2Client.getToken(code);
-
-    if (!tokens.refresh_token) {
-      return res
-        .status(400)
-        .type("html")
-        .send(`<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="UTF-8">
-  <title>I-DAMAG Google Authorization</title>
-</head>
-<body style="font-family:Arial,sans-serif;padding:40px;line-height:1.6">
-  <h1>No refresh token was returned</h1>
-  <p>
-    Open <strong>/api/google/connect</strong> again and make sure you approve
-    access. The route already requests <code>prompt=consent</code>.
-  </p>
-  <p>
-    If the Google account previously authorized this OAuth client, revoke the
-    I-DAMAG connection in your Google Account permissions and try again.
-  </p>
-</body>
-</html>`);
-    }
-
-    // Intentionally do NOT log the refresh token to Vercel logs.
-    // It is shown once in the browser so the administrator can copy it
-    // directly into Vercel Environment Variables.
-    const escapedToken = String(tokens.refresh_token)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#039;");
-
-    return res
-      .status(200)
-      .type("html")
-      .send(`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>I-DAMAG Google Authorization</title>
-  <style>
-    body {
-      font-family: Arial, Helvetica, sans-serif;
-      background: #f5f7f6;
-      color: #1f2937;
-      margin: 0;
-      padding: 32px;
-    }
-    main {
-      max-width: 820px;
-      margin: 30px auto;
-      background: #fff;
-      border: 1px solid #e5e7eb;
-      border-radius: 14px;
-      padding: 32px;
-    }
-    h1 { color: #176b3a; }
-    code, textarea {
-      width: 100%;
-      box-sizing: border-box;
-      font-family: Consolas, monospace;
-    }
-    textarea {
-      min-height: 130px;
-      padding: 12px;
-      resize: vertical;
-    }
-    .warning {
-      background: #fff8e1;
-      border-left: 4px solid #d69e2e;
-      padding: 12px 14px;
-      margin: 18px 0;
-    }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Google authorization completed</h1>
-    <p>
-      Copy the refresh token below directly into Vercel as
-      <strong>GOOGLE_REFRESH_TOKEN</strong>.
-    </p>
-    <div class="warning">
-      Treat this token like a password. Do not send it in chat, email, screenshots,
-      or source control. After saving it in Vercel and confirming the live Sheets
-      reader works, remove these temporary OAuth helper routes.
-    </div>
-    <textarea readonly onclick="this.select()">${escapedToken}</textarea>
-    <p>
-      Also make sure Vercel contains <strong>GOOGLE_CLIENT_ID</strong>,
-      <strong>GOOGLE_CLIENT_SECRET</strong>, and
-      <strong>GOOGLE_REDIRECT_URI</strong>.
-    </p>
-  </main>
-</body>
-</html>`);
-  } catch (error) {
-    console.error(
-      "GOOGLE OAUTH CALLBACK ERROR:",
-      error?.message || error
-    );
-
-    return res
-      .status(500)
-      .type("html")
-      .send(
-        `<h1>Google authorization failed</h1><p>${String(
-          error?.message || "Unknown OAuth error"
-        )
-          .replace(/&/g, "&amp;")
-          .replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;")}</p>`
-      );
-  }
-});
-
 
 // ============================================================
 // TEST CONNECTION
@@ -620,7 +414,7 @@ app.get("/api/offices", async (req, res) => {
   }
 });
 
-app.post("/api/offices", async (req, res) => {
+app.post("/api/offices", ...adminOnly, async (req, res) => {
   try {
     const office = await Office.create(
       req.body
@@ -646,7 +440,7 @@ app.post("/api/offices", async (req, res) => {
 
 app.put(
   "/api/offices/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } = req.params;
 
@@ -690,7 +484,7 @@ app.put(
 
 app.delete(
   "/api/offices/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } = req.params;
 
@@ -763,7 +557,7 @@ app.get(
 
 app.post(
   "/api/divisions",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const division =
         await Division.create(
@@ -791,7 +585,7 @@ app.post(
 
 app.put(
   "/api/divisions/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } = req.params;
 
@@ -835,7 +629,7 @@ app.put(
 
 app.delete(
   "/api/divisions/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } = req.params;
 
@@ -937,7 +731,7 @@ app.get(
 
 app.post(
   "/api/reports",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const {
         title,
@@ -984,7 +778,7 @@ app.post(
 
 app.put(
   "/api/reports/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } = req.params;
 
@@ -1032,7 +826,7 @@ app.put(
 
 app.delete(
   "/api/reports/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } = req.params;
 
@@ -1236,7 +1030,7 @@ app.get(
 
 app.post(
   "/api/worksheets",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     const transaction =
       await sequelize.transaction();
 
@@ -1553,7 +1347,7 @@ app.post(
 
 app.put(
   "/api/worksheets/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } =
         req.params;
@@ -1682,7 +1476,7 @@ app.put(
 
 app.delete(
   "/api/worksheets/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } =
         req.params;
@@ -1744,10 +1538,11 @@ app.delete(
 
 app.get(
   "/api/users",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const users =
         await User.findAll({
+          attributes: { exclude: ["password"] },
           include: [
             "office",
             "division",
@@ -1763,9 +1558,21 @@ app.get(
   }
 );
 
-app.post(
-  "/api/users",
-  async (req, res) => {
+app.post("/api/register", loginLimiter, (req, res, next) => {
+  req.body = pick(req.body, ["firstName", "lastName", "suffix", "username", "email", "password", "officeId", "divisionId"]);
+  if (!validPassword(req.body.password)) return res.status(400).json({ message: "Password does not meet requirements." });
+  req.body.role = "Staff";
+  req.body.isActive = false;
+  req.body.requiresPasswordChange = false;
+  return createAccount(req, res, false);
+});
+app.post("/api/users", ...adminOnly, (req, res) => {
+  req.body = pick(req.body, ["firstName", "lastName", "suffix", "username", "email", "officeId", "divisionId", "role", "isActive"]);
+  req.body.role = req.body.role || "Staff";
+  req.body.isActive = req.body.isActive === true;
+  return createAccount(req, res, true);
+});
+async function createAccount(req, res, isAdminCreated) {
     try {
       const {
         officeId,
@@ -1780,7 +1587,7 @@ app.post(
       let username = typeof req.body.username === "string"
         ? req.body.username.trim().toLowerCase()
         : "";
-      const isAdminCreated = !req.body.password;
+
 
       if (isAdminCreated && !username) {
         const base = "staff"
@@ -1888,7 +1695,7 @@ app.post(
         user.toJSON();
 
       delete userResponse.password;
-      if (isAdminCreated && !user.email) {
+      if (isAdminCreated) {
         userResponse.temporaryPassword = plainPassword;
       }
 
@@ -1905,66 +1712,25 @@ app.post(
         message: error.message,
       });
     }
-  }
-);
+}
 
 app.put(
   "/api/users/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } =
         req.params;
 
-      const {
-        officeId,
-        divisionId,
-      } = req.body;
-
-      if (
-        officeId &&
-        divisionId
-      ) {
-        const division =
-          await Division.findByPk(
-            divisionId
-          );
-
-        if (
-          !division ||
-          division.officeId !==
-            parseInt(
-              officeId
-            )
-        ) {
-          return res
-            .status(400)
-            .json({
-              message:
-                "Invalid data integrity: The selected division does not belong to the selected office.",
-            });
-        }
-      }
-
-      if (req.body.password) {
-        if (
-          !req.body.password.startsWith(
-            "$2a$"
-          ) &&
-          !req.body.password.startsWith(
-            "$2b$"
-          )
-        ) {
-          const salt =
-            await bcrypt.genSalt(
-              10
-            );
-
-          req.body.password =
-            await bcrypt.hash(
-              req.body.password,
-              salt
-            );
-        }
+      req.body = pick(req.body, ["firstName", "lastName", "suffix", "username", "email", "officeId", "divisionId", "role"]);
+      const target = await User.findByPk(id);
+      if (!target) return res.status(404).json({ message: "User not found." });
+      const officeId = req.body.officeId ?? target.officeId;
+      const divisionId = req.body.divisionId ?? target.divisionId;
+      const division = await Division.findByPk(divisionId);
+      if (!division || Number(division.officeId) !== Number(officeId)) return res.status(400).json({ message: "Invalid office and division." });
+      if (req.body.username !== undefined) {
+        req.body.username = String(req.body.username).trim().toLowerCase();
+        if (!/^[a-z0-9._-]{3,40}$/.test(req.body.username)) return res.status(400).json({ message: "Invalid username." });
       }
 
       const [updated] =
@@ -2021,7 +1787,7 @@ app.put(
 
 app.delete(
   "/api/users/:id",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } =
         req.params;
@@ -2068,13 +1834,13 @@ app.delete(
 
 app.patch(
   "/api/users/:id/status",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const { id } =
         req.params;
 
-      const { isActive } =
-        req.body;
+      const { isActive } = req.body;
+      if (typeof isActive !== "boolean") return res.status(400).json({ message: "isActive must be boolean." });
 
       const [updated] =
         await User.update(
@@ -2138,15 +1904,14 @@ app.patch(
 
 app.put(
   "/api/users/:id/password",
-  async (req, res) => {
+  requireAuth, async (req, res) => {
     try {
       const { id } =
         req.params;
 
-      const {
-        currentPassword,
-        newPassword,
-      } = req.body;
+      const { currentPassword, newPassword } = req.body;
+      if (String(req.user.id) !== String(id)) return res.status(403).json({ message: "Forbidden." });
+      if (typeof currentPassword !== "string" || !validPassword(newPassword) || currentPassword === newPassword) return res.status(400).json({ message: "Provide a valid, different new password." });
 
       const user =
         await User.findByPk(id);
@@ -2241,11 +2006,8 @@ app.put(
 
 app.post(
   "/api/logout",
-  async (req, res) => {
-    const {
-      userId,
-      email,
-    } = req.body;
+  requireAuth, async (req, res) => {
+    const { id: userId, username: email } = req.user;
 
     await logActivity(
       userId,
@@ -2268,7 +2030,7 @@ app.post(
 
 app.get(
   "/api/activity-logs",
-  async (req, res) => {
+  ...adminOnly, async (req, res) => {
     try {
       const page =
         parseInt(
@@ -2348,7 +2110,7 @@ app.get(
 // GET /api/dashboard-feedback
 // ------------------------------------------------------------
 
-app.get("/api/dashboard-feedback", async (req, res) => {
+app.get("/api/dashboard-feedback", ...adminOnly, async (req, res) => {
   try {
     const feedback = await DashboardFeedback.findAll({
       order: [["created_at", "DESC"]],
@@ -2557,7 +2319,7 @@ app.post("/api/dashboard-feedback", async (req, res) => {
 // WEBSITE FEEDBACK
 // ============================================================
 
-app.get("/api/website-feedback", async (req, res) => {
+app.get("/api/website-feedback", ...adminOnly, async (req, res) => {
   try {
     const feedback = await WebsiteFeedback.findAll({
       order: [["created_at", "DESC"]],
@@ -2614,7 +2376,7 @@ app.post("/api/website-feedback", async (req, res) => {
 // Used by the Admin Feedback Management page
 // ============================================================
 
-app.get("/api/feedback/dashboard", async (req, res) => {
+app.get("/api/feedback/dashboard", ...adminOnly, async (req, res) => {
   try {
     const [rows] = await sequelize.query(`
       SELECT
@@ -2651,7 +2413,7 @@ app.get("/api/feedback/dashboard", async (req, res) => {
   }
 });
 
-app.get("/api/feedback/website", async (req, res) => {
+app.get("/api/feedback/website", ...adminOnly, async (req, res) => {
   try {
     const [rows] = await sequelize.query(`
       SELECT
