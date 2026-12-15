@@ -1,0 +1,20 @@
+* [33m15c7087[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32msecurity-hardening[m[33m, [m[1;31morigin/security-hardening[m[33m)[m hosting checkup
+* [33m8eccf19[m hosting checkup
+* [33m28e95b3[m Integrate JWT authentication and secure frontend session handling
+* [33mcd68f75[m Fix PostgreSQL initialization and remove obsolete MySQL dump
+* [33m17ee3f9[m Implement JWT authentication and secure backend APIs
+* [33ma160144[m Install backend security dependencies
+* [33m693da69[m[33m ([m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m ollama
+* [33mbd03a92[m adasfs
+* [33m525ac61[m test
+* [33ma751e2b[m server
+* [33m66d0c92[m dasda
+* [33m0b31f53[m asa
+* [33md4e2a3a[m adasfd
+* [33m64ade60[m dada
+* [33mdfc1751[m @
+* [33m748cb27[m VAt
+* [33m9189c05[m CSP
+* [33m3ba80c8[m server
+* [33m5353421[m[33m ([m[1;32mmain[m[33m, [m[1;32mbackup-before-security[m[33m)[m pushed
+* [33m7868d8c[m dsf

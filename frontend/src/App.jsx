@@ -22,7 +22,7 @@ import FloatingChatbotButton from "./components/public/FloatingChatbotButton";
 import UserGuide from "./components/public/UserGuide";
 import FeedbackManagement from "./pages/admin/FeedbackManagement";
 import { clearPendingClose, expireSessionAfterCloseGrace, markAppClosed } from "./components/auth/sessionTimeout";
-import { getCurrentUser } from "./services/api";
+import { SessionProvider, useSession } from "./components/auth/SessionContext";
 import { sortOfficesForDisplay } from "./constants/offices";
 
 /*
@@ -131,25 +131,12 @@ function renderChatMessage(text) {
 function App() {
   const location = useLocation();
   const token = sessionStorage.getItem("token");
-  const [verifiedChatSession, setVerifiedChatSession] = useState(null);
+  const { status, user } = useSession();
   const showChatbot = location.pathname !== "/login" &&
     location.pathname !== "/register" && Boolean(token) &&
-    verifiedChatSession?.token === token &&
-    verifiedChatSession?.routeKey === location.key;
+    status === "verified" && user?.isActive &&
+    !user.requiresPasswordChange && ["Admin", "Staff"].includes(user.role);
 
-  useEffect(() => {
-    let cancelled = false;
-    setVerifiedChatSession(null);
-    if (!token || ["/login", "/register"].includes(location.pathname)) return;
-    getCurrentUser().then(({ data: user }) => {
-      if (!cancelled && sessionStorage.getItem("token") === token &&
-          user?.isActive && !user.requiresPasswordChange &&
-          ["Admin", "Staff"].includes(user.role)) {
-        setVerifiedChatSession({ token, routeKey: location.key });
-      }
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [token, location.key, location.pathname]);
   const [isChatbotOpen, setIsChatbotOpen] =
     useState(false);
 
@@ -2051,4 +2038,6 @@ function App() {
   );
 }
 
-export default App;
+export default function AppWithSession() {
+  return <SessionProvider><App /></SessionProvider>;
+}
