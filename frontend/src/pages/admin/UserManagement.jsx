@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ManagementLayout from '../../components/management/ManagementLayout';
 import SearchableSelect from '../../components/common/SearchableSelect';
@@ -12,12 +12,17 @@ function UserManagement() {
   const [divisions, setDivisions] = useState([]);
   const [selectedOffice, setSelectedOffice] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [newUser, setNewUser] = useState({ firstName: '', lastName: '', suffix: '', username: '', role: 'Staff', officeId: '', divisionId: '' });
+  const [newUser, setNewUser] = useState({ firstName: '', lastName: '', suffix: '', username: '', email: '', role: 'Staff', officeId: '', divisionId: '' });
   const [editingUser, setEditingUser] = useState(null);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [confirmConfig, setConfirmConfig] = useState({ title: '', message: '', action: null });
   const [error, setError] = useState('');
   const [createdCredentials, setCreatedCredentials] = useState(null);
+
+  const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [refreshWarning, setRefreshWarning] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
 
   // No longer needed: ProtectedRoute handles redirects
   useEffect(() => {
@@ -58,25 +63,43 @@ function UserManagement() {
   };
 
   const executeSave = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
     setError('');
+    setRefreshWarning('');
     try {
       if (editingUser) {
-        await updateUser(editingUser.id, newUser);
+        await updateUser(editingUser.id, { ...newUser, email: newUser.email.trim() || null });
       } else {
         const response = await createUser(newUser);
-        setCreatedCredentials({ username: response.data.username, password: response.data.temporaryPassword });
+        const data = response.data;
+        setCopyStatus('');
+        setCreatedCredentials({
+          username: data.username,
+          password: data.emailStatus === 'sent' ? null : data.temporaryPassword,
+          emailStatus: data.emailStatus,
+          message: data.message || 'Account created successfully.',
+        });
       }
       setIsModalOpen(false);
       setEditingUser(null);
       setShowConfirmModal(false);
-      setNewUser({ firstName: '', lastName: '', suffix: '', username: '', role: 'Staff', officeId: '', divisionId: '' });
+      setNewUser({ firstName: '', lastName: '', suffix: '', username: '', email: '', role: 'Staff', officeId: '', divisionId: '' });
       setSelectedOffice('');
       // Refresh users
-      const res = await getUsers();
-      setUsers(res.data);
+      try {
+        const res = await getUsers();
+        setUsers(res.data);
+      } catch {
+        setRefreshWarning('Account saved, but the user list could not refresh. Reload after securely handing over any temporary credentials.');
+      }
     } catch (err) {
       setError(err.response?.data?.message || err.message);
       setShowConfirmModal(false);
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
     }
   };
 
@@ -132,6 +155,7 @@ function UserManagement() {
       lastName: user.lastName || user.name?.split(' ').slice(1).join(' ') || '', 
       suffix: user.suffix || '',
       username: user.username || '',
+      email: user.email || '',
       role: user.role, 
       officeId: user.officeId, 
       divisionId: user.divisionId 
@@ -140,23 +164,36 @@ function UserManagement() {
   };
 
   const closeModal = () => {
+    if (savingRef.current) return;
     setIsModalOpen(false);
     setEditingUser(null);
-    setNewUser({ firstName: '', lastName: '', suffix: '', username: '', role: 'Staff', officeId: '', divisionId: '' });
+    setNewUser({ firstName: '', lastName: '', suffix: '', username: '', email: '', role: 'Staff', officeId: '', divisionId: '' });
     setSelectedOffice('');
     setError('');
   };
 
   return (
     <ManagementLayout title="User Management">
+      {refreshWarning && <p role="alert" className="mb-4 rounded-xl bg-amber-50 p-4 text-amber-900">{refreshWarning}</p>}
       {createdCredentials && (
-        <div className="mb-6 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-emerald-900">
-          <div className="font-bold">Account created. Copy these temporary credentials and give them to the user:</div>
+        <div role="status" className={`mb-6 rounded-2xl border p-5 ${createdCredentials.emailStatus === 'failed' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>
+          <div className="font-bold">{createdCredentials.message}</div>
           <div className="mt-2">Username: <strong>{createdCredentials.username}</strong></div>
-          <div className="mt-1 flex items-center gap-2">Temporary password: <strong>{createdCredentials.password}</strong>
-            <button type="button" className="rounded-lg p-1 hover:bg-emerald-100" title="Copy credentials" onClick={() => navigator.clipboard?.writeText(`Username: ${createdCredentials.username}\nTemporary password: ${createdCredentials.password}`)}><Copy size={16} /></button>
-          </div>
-          <button type="button" className="mt-3 text-sm font-bold underline" onClick={() => setCreatedCredentials(null)}>Dismiss</button>
+          {createdCredentials.password && (
+            <>
+              <p className="mt-2 text-sm">Share these temporary credentials privately with the intended user. They will not be available again after dismissal.</p>
+              <div className="mt-1 flex flex-wrap items-center gap-2">Temporary password: <strong>{createdCredentials.password}</strong>
+                <button type="button" className="rounded-lg p-1 hover:bg-emerald-100" title="Copy credentials" aria-label="Copy credentials" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(`Username: ${createdCredentials.username}\nTemporary password: ${createdCredentials.password}`);
+                    setCopyStatus('Copied. Clear your clipboard after secure handover.');
+                  } catch { setCopyStatus('Copy failed. Select and copy the credentials manually.'); }
+                }}><Copy size={16} /></button>
+              </div>
+              {copyStatus && <p className="mt-2 text-sm">{copyStatus}</p>}
+            </>
+          )}
+          <button type="button" className="mt-3 text-sm font-bold underline" onClick={() => { setCreatedCredentials(null); setCopyStatus(''); }}>Dismiss</button>
         </div>
       )}
       <div className="space-y-8 animate-in fade-in duration-500">
@@ -165,6 +202,7 @@ function UserManagement() {
             <h3 className="text-2xl font-black text-slate-800 tracking-tight">System Users</h3>
           </div>
           <button 
+            disabled={isSaving || Boolean(createdCredentials?.password)}
             onClick={() => setIsModalOpen(true)}
             className="bg-moss-600 hover:bg-moss-700 text-white font-bold px-6 py-3 rounded-2xl flex items-center gap-2 transition-all shadow-lg shadow-moss-600/20 active:scale-95"
           >
@@ -239,6 +277,7 @@ function UserManagement() {
                     <td className="px-6 py-3 text-right">
                       <div className="flex items-center justify-end gap-1">
                         <button 
+                          disabled={Boolean(createdCredentials?.password)}
                           onClick={() => openEditModal(user)}
                           className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-all" 
                           title="Edit User"
@@ -269,13 +308,13 @@ function UserManagement() {
                 {editingUser ? 'Edit User Account' : 'Create User Account'}
               </h3>
               <p className="text-slate-400 mb-8 font-medium">
-                {editingUser ? `Updating account details for ${editingUser.firstName} ${editingUser.lastName}.` : 'Assign a new user to their designated office and section. They will be assigned a default password.'}
+                {editingUser ? `Updating account details for ${editingUser.firstName} ${editingUser.lastName}.` : 'Assign a new user to their designated office and section. They will be assigned a secure temporary password.'}
               </p>
               
               {!editingUser && (
                 <div className="mb-6 p-4 bg-blue-50 text-blue-700 rounded-2xl flex items-start gap-3 text-sm font-bold border border-blue-100 leading-snug">
                   <span className="flex-shrink-0 mt-0.5">ℹ️</span>
-                  <p>New users are automatically assigned a secure random temporary password. Copy it after account creation and give it to the user. They must change it before accessing the dashboard.</p>
+                  <p>New users are automatically assigned a secure random temporary password. If an email is provided, the system attempts to send the credentials. Otherwise, or if sending fails, securely hand over the temporary credentials shown after creation.</p>
                 </div>
               )}
               {error && (
@@ -329,6 +368,14 @@ function UserManagement() {
                     className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-moss-600/10 focus:border-moss-600 transition-all outline-none"
                     placeholder="Choose a username"
                   />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-sm font-bold text-slate-700 mb-2">Email Address <span className="text-slate-400 font-normal">(Optional)</span></label>
+                  <input type="email" autoComplete="off" maxLength={254} value={newUser.email}
+                    onChange={(e) => setNewUser({...newUser, email: e.target.value})}
+                    className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-moss-600/10 focus:border-moss-600 transition-all outline-none"
+                    placeholder="name@example.com" />
+                  <p className="mt-2 text-xs text-slate-500">{editingUser ? 'Updating an email does not resend credentials.' : 'Leave blank for manual credential handover.'}</p>
                 </div>
                 <div className="md:col-span-1">
                   <SearchableSelect 
@@ -393,7 +440,7 @@ function UserManagement() {
         {/* Confirmation Modal */}
         {showConfirmModal && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-            <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-md" onClick={() => setShowConfirmModal(false)}></div>
+            <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-md" onClick={() => { if (!savingRef.current) setShowConfirmModal(false); }}></div>
             <div className="relative w-full max-w-sm bg-white rounded-[2rem] shadow-2xl p-8 animate-in zoom-in-95 duration-200 text-center">
               <div className="w-16 h-16 bg-moss-50 rounded-2xl flex items-center justify-center mx-auto mb-6">
                 <Shield className="text-moss-600 w-8 h-8" />
@@ -404,16 +451,17 @@ function UserManagement() {
               </p>
               <div className="flex gap-4">
                 <button 
-                  onClick={() => setShowConfirmModal(false)}
+                  onClick={() => { if (!savingRef.current) setShowConfirmModal(false); }}
                   className="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold py-3.5 rounded-xl transition-all"
                 >
                   Cancel
                 </button>
                 <button 
+                  disabled={isSaving}
                   onClick={confirmConfig.action}
                   className="flex-1 bg-moss-600 hover:bg-moss-700 text-white font-bold py-3.5 rounded-xl shadow-lg shadow-moss-600/20 transition-all active:scale-95"
                 >
-                  Confirm
+                  {isSaving ? "Saving..." : "Confirm"}
                 </button>
               </div>
             </div>
