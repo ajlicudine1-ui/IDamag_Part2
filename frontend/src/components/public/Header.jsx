@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { LogOut, Menu, X } from "lucide-react";
+import { clearAuthSession, logLogout } from "../../services/api";
 import logo from "../../assets/dalogo.png";
 
 const Header = () => {
@@ -11,15 +12,17 @@ const Header = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   let currentUser = null;
   try {
-    currentUser = JSON.parse(sessionStorage.getItem("user"));
+    currentUser = sessionStorage.getItem("token")
+      ? JSON.parse(sessionStorage.getItem("user")) : null;
   } catch {
-    sessionStorage.removeItem("user");
+    clearAuthSession();
   }
 
-  const handleLogout = () => {
-    sessionStorage.removeItem("user");
-    sessionStorage.removeItem("idamag_auth_version");
-    sessionStorage.removeItem("idamag_pending_close_at");
+  const handleLogout = async () => {
+    const request = sessionStorage.getItem('token')
+      ? logLogout().catch(() => {}) : Promise.resolve();
+    await Promise.race([request, new Promise(resolve => setTimeout(resolve, 1500))]);
+    clearAuthSession();
     setMenuOpen(false);
     navigate("/login", { replace: true });
   };

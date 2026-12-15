@@ -22,6 +22,7 @@ import FloatingChatbotButton from "./components/public/FloatingChatbotButton";
 import UserGuide from "./components/public/UserGuide";
 import FeedbackManagement from "./pages/admin/FeedbackManagement";
 import { clearPendingClose, expireSessionAfterCloseGrace, markAppClosed } from "./components/auth/sessionTimeout";
+import { getCurrentUser } from "./services/api";
 import { sortOfficesForDisplay } from "./constants/offices";
 
 /*
@@ -44,18 +45,19 @@ const API_URL = RAW_API_URL.endsWith("/api")
   ? RAW_API_URL
   : `${RAW_API_URL}/api`;
 
+function authenticatedFetch(url, options = {}) {
+  const token = sessionStorage.getItem("token");
+  if (!token) return Promise.reject(new Error("Please sign in first."));
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  return fetch(url, { ...options, headers });
+}
+
 async function readJsonResponse(response) {
   const contentType =
     response.headers.get("content-type") || "";
 
   if (!contentType.includes("application/json")) {
-    const responseText = await response.text();
-
-    console.error(
-      "Server returned a non-JSON response:",
-      responseText
-    );
-
     throw new Error(
       `The server did not return valid JSON. HTTP ${response.status}.`
     );
@@ -128,7 +130,26 @@ function renderChatMessage(text) {
 
 function App() {
   const location = useLocation();
-  const showChatbot = location.pathname !== "/login" && location.pathname !== "/register" && Boolean(sessionStorage.getItem("user"));
+  const token = sessionStorage.getItem("token");
+  const [verifiedChatSession, setVerifiedChatSession] = useState(null);
+  const showChatbot = location.pathname !== "/login" &&
+    location.pathname !== "/register" && Boolean(token) &&
+    verifiedChatSession?.token === token &&
+    verifiedChatSession?.routeKey === location.key;
+
+  useEffect(() => {
+    let cancelled = false;
+    setVerifiedChatSession(null);
+    if (!token || ["/login", "/register"].includes(location.pathname)) return;
+    getCurrentUser().then(({ data: user }) => {
+      if (!cancelled && sessionStorage.getItem("token") === token &&
+          user?.isActive && !user.requiresPasswordChange &&
+          ["Admin", "Staff"].includes(user.role)) {
+        setVerifiedChatSession({ token, routeKey: location.key });
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [token, location.key, location.pathname]);
   const [isChatbotOpen, setIsChatbotOpen] =
     useState(false);
 
@@ -215,6 +236,7 @@ function App() {
   // on the public dashboard page.
   useEffect(() => {
     const applyPublicSelection = async (event, openSelectedReport) => {
+      if (!showChatbot) return;
       const detail = event.detail || {};
       const category = detail.category || {};
       const section = detail.section || {};
@@ -267,7 +289,7 @@ function App() {
       setSelectionLoading(true);
 
       try {
-        const response = await fetch(
+        const response = await authenticatedFetch(
           `${API_URL}/chatbot/reports?officeId=${encodeURIComponent(sectionId)}`,
           {
             method: "GET",
@@ -378,7 +400,7 @@ function App() {
         handlePublicDashboardSelected
       );
     };
-  }, []);
+  }, [showChatbot]);
 
   // Stop capturing audio when the chat closes or the selected report changes.
   useEffect(() => {
@@ -517,6 +539,7 @@ function App() {
    */
   useEffect(() => {
     if (
+      !showChatbot ||
       !isChatbotOpen ||
       divisions.length > 0 ||
       selectedDivision ||
@@ -532,7 +555,7 @@ function App() {
         setSelectionLoading(true);
         setSelectionError("");
 
-        const response = await fetch(
+        const response = await authenticatedFetch(
           `${API_URL}/chatbot/divisions`,
           {
             method: "GET",
@@ -614,14 +637,14 @@ function App() {
     return () => {
       isMounted = false;
     };
-  }, [isChatbotOpen, divisions.length, selectedDivision, selectedReport]);
+  }, [showChatbot, isChatbotOpen, divisions.length, selectedDivision, selectedReport]);
 
   /*
    * Step 2:
    * Load offices/sections after selecting a division.
    */
   useEffect(() => {
-    if (!selectedDivision?.id || isPublicDashboardContext) {
+    if (!showChatbot || !selectedDivision?.id || isPublicDashboardContext) {
       return;
     }
 
@@ -638,7 +661,7 @@ function App() {
         setSelectedOffice(null);
         setSelectedReport(null);
 
-        const response = await fetch(
+        const response = await authenticatedFetch(
           `${API_URL}/chatbot/offices?divisionId=${encodeURIComponent(
             selectedDivision.id
           )}`,
@@ -717,14 +740,14 @@ function App() {
     return () => {
       isMounted = false;
     };
-  }, [selectedDivision, isPublicDashboardContext]);
+  }, [showChatbot, selectedDivision, isPublicDashboardContext]);
 
   /*
    * Step 3:
    * Load reports after selecting an office/section.
    */
   useEffect(() => {
-    if (!selectedOffice?.id || isPublicDashboardContext) {
+    if (!showChatbot || !selectedOffice?.id || isPublicDashboardContext) {
       return;
     }
 
@@ -738,7 +761,7 @@ function App() {
         setReports([]);
         setSelectedReport(null);
 
-        const response = await fetch(
+        const response = await authenticatedFetch(
           `${API_URL}/chatbot/reports?officeId=${encodeURIComponent(
             selectedOffice.id
           )}`,
@@ -817,7 +840,15 @@ function App() {
     return () => {
       isMounted = false;
     };
-  }, [selectedOffice, isPublicDashboardContext]);
+  }, [showChatbot, selectedOffice, isPublicDashboardContext]);
+
+  useEffect(() => {
+    setIsChatbotOpen(false);
+    resetChatbot();
+    setDivisions([]);
+    sessionStorage.removeItem("idamag_chat_session");
+    recognitionRef.current?.abort();
+  }, [token]);
 
   const handleToggleChatbot = () => {
     setIsChatbotOpen((current) => !current);
@@ -961,6 +992,7 @@ function App() {
       question.trim();
 
     if (
+      !showChatbot ||
       !trimmedQuestion ||
       chatLoading ||
       !selectedReport?.id ||
@@ -981,7 +1013,7 @@ function App() {
     setChatLoading(true);
 
     try {
-      const response = await fetch(
+      const response = await authenticatedFetch(
         `${API_URL}/chatbot/chat`,
         {
           method: "POST",

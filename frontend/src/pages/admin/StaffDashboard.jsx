@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import ManagementLayout from "../../components/management/ManagementLayout";
 import SearchableSelect from "../../components/common/SearchableSelect";
 
-import {
+import api, {
   getOffices,
   getDivisions,
   getReports,
@@ -179,8 +179,7 @@ function StaffDashboard() {
    * /api/worksheets
    * /api/chatbot/worksheets
    */
-  const WORKSHEET_API_URL =
-    `${API_URL}/worksheets`;
+  const WORKSHEET_API_URL = "/worksheets";
 
   // =========================================================
   // POWER BI HELPERS
@@ -303,21 +302,9 @@ function StaffDashboard() {
       setWorksheetsLoading(true);
       setWorksheetsLoadError("");
 
-      const response = await fetch(WORKSHEET_API_URL, {
-        method: "GET",
-        headers: {
-          "Content-Type": "application/json",
-        },
+      const { data: payload } = await api.get(WORKSHEET_API_URL, {
+        baseURL: API_URL,
       });
-
-      if (!response.ok) {
-        const text = await response.text();
-        throw new Error(
-          text || "Unable to load worksheets."
-        );
-      }
-
-      const payload = await response.json();
 
       const rows = Array.isArray(payload)
         ? payload
@@ -336,7 +323,7 @@ function StaffDashboard() {
 
       setWorksheets([]);
       setWorksheetsLoadError(
-        error.message ||
+        error.response?.data?.message || error.message ||
           "Unable to load worksheets."
       );
     } finally {
@@ -869,22 +856,10 @@ function StaffDashboard() {
 
         if (worksheetMode === "edit") {
           for (const worksheetId of removedWorksheetIds) {
-            const deleteResponse = await fetch(
-              `${WORKSHEET_API_URL}/${worksheetId}`,
-              {
-                method: "DELETE",
-              }
+            await api.delete(
+              `${WORKSHEET_API_URL}/${encodeURIComponent(worksheetId)}`,
+              { baseURL: API_URL }
             );
-
-            if (!deleteResponse.ok) {
-              const errorText =
-                await deleteResponse.text();
-
-              throw new Error(
-                errorText ||
-                  "Unable to delete an existing worksheet."
-              );
-            }
           }
         }
 
@@ -901,50 +876,17 @@ function StaffDashboard() {
               ? `${WORKSHEET_API_URL}/${worksheet.worksheetId}`
               : WORKSHEET_API_URL;
 
-          const response =
-            await fetch(endpoint, {
-              method:
-                isExistingWorksheet
-                  ? "PUT"
-                  : "POST",
-
-              headers: {
-                "Content-Type":
-                  "application/json",
-              },
-
-              body: JSON.stringify({
-                dashboardId:
-                  Number(
-                    worksheetForm.reportId
-                  ),
-
-                sheetUrl:
-                  worksheetForm.sheetUrl.trim(),
-
-                worksheetName:
-                  worksheet.worksheetName.trim(),
-
-                gid:
-                  String(
-                    worksheet.gid
-                  ).trim(),
-              }),
-            });
-
-          if (!response.ok) {
-            const errorText =
-              await response.text();
-
-            throw new Error(
-              errorText ||
-                `Unable to ${
-                  isExistingWorksheet
-                    ? "update"
-                    : "save"
-                } ${worksheet.worksheetName}.`
-            );
-          }
+          await api.request({
+            baseURL: API_URL,
+            url: endpoint,
+            method: isExistingWorksheet ? "PUT" : "POST",
+            data: {
+              dashboardId: Number(worksheetForm.reportId),
+              sheetUrl: worksheetForm.sheetUrl.trim(),
+              worksheetName: worksheet.worksheetName.trim(),
+              gid: String(worksheet.gid).trim(),
+            },
+          });
         }
 
         const completedMode = worksheetMode;
@@ -965,7 +907,7 @@ function StaffDashboard() {
         );
 
         setWorksheetError(
-          error.message ||
+          error.response?.data?.message || error.message ||
             "Unable to save worksheets."
         );
       } finally {

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import ManagementLayout from "../../components/management/ManagementLayout";
+import api from "../../services/api";
 
 function FeedbackManagement() {
   const [activeTab, setActiveTab] = useState("dashboard");
@@ -42,29 +43,13 @@ function FeedbackManagement() {
       setLoading(true);
       setError("");
 
-      const [dashboardResponse, websiteResponse] =
-        await Promise.all([
-          fetch(`${API_URL}/feedback/dashboard`),
-          fetch(`${API_URL}/feedback/website`),
-        ]);
+      const [dashboardResponse, websiteResponse] = await Promise.all([
+        api.get("/feedback/dashboard", { baseURL: API_URL }),
+        api.get("/feedback/website", { baseURL: API_URL }),
+      ]);
 
-      if (!dashboardResponse.ok) {
-        throw new Error(
-          "Unable to load dashboard feedback."
-        );
-      }
-
-      if (!websiteResponse.ok) {
-        throw new Error(
-          "Unable to load website feedback."
-        );
-      }
-
-      const dashboardData =
-        await dashboardResponse.json();
-
-      const websiteData =
-        await websiteResponse.json();
+      const dashboardData = dashboardResponse.data;
+      const websiteData = websiteResponse.data;
 
       setDashboardFeedback(
         Array.isArray(dashboardData)
@@ -80,8 +65,10 @@ function FeedbackManagement() {
     } catch (err) {
       console.error("Feedback loading error:", err);
 
+      setDashboardFeedback([]);
+      setWebsiteFeedback([]);
       setError(
-        err.message ||
+        err.response?.data?.message || err.message ||
           "Unable to load feedback records."
       );
     } finally {

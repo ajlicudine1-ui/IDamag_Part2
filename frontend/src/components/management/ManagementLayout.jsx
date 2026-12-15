@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogOut, ChevronDown, KeyRound, Eye, EyeOff } from 'lucide-react';
 import ManagementSidebar from './ManagementSidebar';
-import { changePassword, logLogout } from '../../services/api';
+import { changePassword, logLogout, clearAuthSession, getCurrentUser } from '../../services/api';
 
 function ManagementLayout({ children, title }) {
   const navigate = useNavigate();
@@ -18,15 +18,17 @@ function ManagementLayout({ children, title }) {
   const dropdownRef = useRef(null);
 
   useEffect(() => {
-    const storedUser = sessionStorage.getItem('user');
-    if (storedUser) {
-      const parsedUser = JSON.parse(storedUser);
-      setUser(parsedUser);
-      if (parsedUser.requiresPasswordChange) {
-        setIsForcePasswordChange(true);
+    try {
+      const parsedUser = JSON.parse(sessionStorage.getItem('user'));
+      if (parsedUser && sessionStorage.getItem('token')) {
+        setUser(parsedUser);
+        setIsForcePasswordChange(Boolean(parsedUser.requiresPasswordChange));
       }
+    } catch {
+      clearAuthSession();
+      navigate('/login', { replace: true });
     }
-    
+
     // Click outside to close dropdown
     const handleClickOutside = (event) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
@@ -37,18 +39,13 @@ function ManagementLayout({ children, title }) {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const handleLogout = () => {
-    const userToLogOut = user;
-    // End this tab's session immediately; a network/logging failure must not
-    // leave the user signed in or block the logout button.
-    sessionStorage.removeItem('user');
-    sessionStorage.removeItem('idamag_auth_version');
-    sessionStorage.removeItem('idamag_pending_close_at');
+  const handleLogout = async () => {
+    const token = sessionStorage.getItem('token');
+    // Start authenticated logging before clearing the session.
+    const request = token ? logLogout().catch(() => {}) : Promise.resolve();
+    await Promise.race([request, new Promise(resolve => setTimeout(resolve, 1500))]);
+    clearAuthSession();
     navigate('/login', { replace: true });
-    if (userToLogOut) {
-      logLogout({ userId: userToLogOut.id, email: userToLogOut.email })
-        .catch((err) => console.error('Failed to log logout:', err));
-    }
   };
 
   const getInitials = (userObj) => {
@@ -76,6 +73,7 @@ function ManagementLayout({ children, title }) {
     const hasNumber = /[0-9]/.test(password);
     const hasSpecial = /[!@#$%^&*(),.?":{}|<>]/.test(password);
 
+    if (new TextEncoder().encode(password).length > 72) return "Password must not exceed 72 UTF-8 bytes.";
     if (password.length < minLength) return "Password must be at least 8 characters long.";
     if (!hasUpper) return "Password must contain at least one uppercase letter (A-Z).";
     if (!hasLower) return "Password must contain at least one lowercase letter (a-z).";
@@ -86,6 +84,7 @@ function ManagementLayout({ children, title }) {
 
   const handleChangePassword = async (e) => {
     e.preventDefault();
+    if (passwordState.loading || !user?.id) return;
     setPasswordState({ error: '', success: '', loading: true });
 
     if (passwordForm.new !== passwordForm.confirm) {
@@ -104,9 +103,11 @@ function ManagementLayout({ children, title }) {
         currentPassword: passwordForm.current, 
         newPassword: passwordForm.new 
       });
-      setPasswordState({ error: '', success: 'Password changed successfully!', loading: false });
-      
-      const updatedUser = { ...user, requiresPasswordChange: false };
+      const { data: updatedUser } = await getCurrentUser();
+      if (!updatedUser?.id || updatedUser.requiresPasswordChange) {
+        throw new Error('Unable to verify password change.');
+      }
+      setPasswordState({ error: '', success: 'Password changed successfully!', loading: true });
       sessionStorage.setItem('user', JSON.stringify(updatedUser));
       setUser(updatedUser);
 
@@ -192,7 +193,7 @@ function ManagementLayout({ children, title }) {
 
         <main className="flex-grow overflow-y-auto p-6 bg-[radial-gradient(circle_at_top_right,transparent,transparent,rgba(74,93,35,0.02))]">
           <div className="max-w-7xl mx-auto">
-            {children}
+            {!isForcePasswordChange && user && children}
           </div>
         </main>
       </div>
@@ -306,6 +307,9 @@ function ManagementLayout({ children, title }) {
               </div>
 
               <div className="flex gap-4 pt-4">
+                {isForcePasswordChange && (
+                  <button type="button" onClick={handleLogout} className="flex-1 bg-slate-100 rounded-xl py-3.5">Sign Out</button>
+                )}
                 {!isForcePasswordChange && (
                   <button 
                     type="button"

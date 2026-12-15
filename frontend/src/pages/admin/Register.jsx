@@ -3,7 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { Eye, EyeOff } from 'lucide-react';
 
 import {
-  createUser,
+  register,
   getOffices,
   getDivisions
 } from '../../services/api';
@@ -296,6 +296,10 @@ function Register() {
 
     }
 
+    if (new TextEncoder().encode(password).length > 72) {
+      return "Password must not exceed 72 UTF-8 bytes.";
+    }
+
     if (!hasUpper) {
 
       return (
@@ -345,6 +349,8 @@ function Register() {
     async (e) => {
 
       e.preventDefault();
+
+      if (isLoading || success) return;
 
       setIsLoading(true);
 
@@ -425,17 +431,7 @@ function Register() {
 
       try {
 
-        console.log(
-          "Registration data:",
-          submitData
-        );
-
-        // Force public registrations
-        // to Staff role.
-        await createUser({
-          ...submitData,
-          role: 'Staff'
-        });
+        await register(submitData);
 
 
         setSuccess(
@@ -446,10 +442,7 @@ function Register() {
 
       } catch (err) {
 
-        console.error(
-          "Registration error:",
-          err
-        );
+        
 
         setError(
           err.response?.data?.message ||
